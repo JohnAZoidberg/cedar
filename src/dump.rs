@@ -179,3 +179,56 @@ fn scope_line(t: i64, name: &str, from: Option<&str>, to: &str, mv: i32) -> Stri
     }
 }
 
+/// The scope trace as CSV: time since the first sample, VBUS, current
+/// (magnitude), power and the CC voltages. With `interval_ms > 0`, samples
+/// are averaged into buckets of that length (time = bucket start).
+pub fn scope_csv(scope: &[GraphSample], interval_ms: u64) -> String {
+    let mut out = String::from("t_s,vbus_mv,ibus_ma,power_mw,cc1_mv,cc2_mv\n");
+    let Some(first) = scope.first() else {
+        return out;
+    };
+    let t0 = first.time_stamp;
+    let bucket_us = (interval_ms as i64) * 1000;
+    let mut row = |t: i64, v: f64, i: f64, p: f64, c1: f64, c2: f64| {
+        let _ = writeln!(
+            out,
+            "{:.6},{:.0},{:.0},{:.0},{:.0},{:.0}",
+            (t - t0) as f64 / 1e6,
+            v,
+            i,
+            p,
+            c1,
+            c2
+        );
+    };
+    if bucket_us <= 0 {
+        for s in scope {
+            let (v, i) = (f64::from(s.vbus_mv()), f64::from(s.amp));
+            row(s.time_stamp, v, i, v * i / 1000.0, s.cc1.into(), s.cc2.into());
+        }
+        return out;
+    }
+    let mut start = t0;
+    let mut acc = [0f64; 5];
+    let mut n = 0f64;
+    for s in scope {
+        while s.time_stamp >= start + bucket_us {
+            if n > 0.0 {
+                row(start, acc[0] / n, acc[1] / n, acc[2] / n, acc[3] / n, acc[4] / n);
+            }
+            start += bucket_us;
+            acc = [0.0; 5];
+            n = 0.0;
+        }
+        let (v, i) = (f64::from(s.vbus_mv()), f64::from(s.amp));
+        let vals = [v, i, v * i / 1000.0, s.cc1.into(), s.cc2.into()];
+        for (a, x) in acc.iter_mut().zip(vals) {
+            *a += x;
+        }
+        n += 1.0;
+    }
+    if n > 0.0 {
+        row(start, acc[0] / n, acc[1] / n, acc[2] / n, acc[3] / n, acc[4] / n);
+    }
+    out
+}

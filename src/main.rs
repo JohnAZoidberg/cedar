@@ -80,6 +80,22 @@ enum Command {
         scope: bool,
     },
 
+    /// Export the oscilloscope trace (VBUS, current, power, CC) of a .ccgx3
+    /// capture as CSV, e.g. for plotting power levels over time.
+    Scope {
+        /// Capture file to read.
+        input: PathBuf,
+
+        /// Average the samples into buckets of this many milliseconds
+        /// (the analyzer samples about every 1 ms). 0 writes every sample.
+        #[arg(long, default_value_t = 0)]
+        interval_ms: u64,
+
+        /// Output CSV file. Defaults to stdout.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+
     /// Measure current until Ctrl+C with a rolling window average (e.g. for
     /// USB suspend current), using a POWER-Z KM003C (1 µA steps, ~100
     /// readings/s) or a TC66 (10 µA steps, ~2 readings/s).
@@ -199,6 +215,11 @@ fn run() -> Result<()> {
         Command::Version => print_version(),
         Command::Termination { mode } => set_termination(mode),
         Command::Report { inputs, output } => report_captures(&inputs, output),
+        Command::Scope {
+            input,
+            interval_ms,
+            output,
+        } => export_scope(&input, interval_ms, output.as_deref()),
         Command::Dump {
             inputs,
             events,
@@ -249,6 +270,16 @@ fn report_captures(inputs: &[PathBuf], output: Option<PathBuf>) -> Result<()> {
     });
     report::write_html(&out, &datasets)?;
     println!("Wrote {} ({} capture(s))", out.display(), datasets.len());
+    Ok(())
+}
+
+fn export_scope(input: &Path, interval_ms: u64, output: Option<&Path>) -> Result<()> {
+    let (_, samples) = cedar::reader::read_ccgx3(input)?;
+    let csv = cedar::dump::scope_csv(&samples, interval_ms);
+    match output {
+        Some(path) => std::fs::write(path, csv)?,
+        None => print!("{csv}"),
+    }
     Ok(())
 }
 
