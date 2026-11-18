@@ -382,11 +382,11 @@ fn level_line(sample: Option<&GraphSample>, capture_scope: bool) -> String {
     match sample {
         Some(s) => format!(
             "  levels: VBUS {:.2} V   CC1 {} mV   CC2 {} mV   I {} mA   P {:.1} W",
-            s.volt as f64 / 1000.0,
+            s.vbus_mv() as f64 / 1000.0,
             s.cc1,
             s.cc2,
             s.amp,
-            (s.volt as f64 / 1000.0) * (s.amp as f64 / 1000.0),
+            (s.vbus_mv() as f64 / 1000.0) * (s.amp as f64 / 1000.0),
         ),
         None if !capture_scope => "  levels: (scope disabled)".to_string(),
         None => "  levels: (waiting for scope data)".to_string(),

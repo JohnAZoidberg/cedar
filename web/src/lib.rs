@@ -475,7 +475,7 @@ fn push_levels(out: &mut String, s: Option<&GraphSample>) {
             let _ = write!(
                 out,
                 "{{\"vbus\":{},\"ibus\":{},\"cc1\":{},\"cc2\":{}}}",
-                s.volt, s.amp, s.cc1, s.cc2
+                s.vbus_mv(), s.amp, s.cc1, s.cc2
             );
         }
         None => out.push_str("null"),

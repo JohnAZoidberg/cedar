@@ -92,10 +92,10 @@ fn write_scope(out: &mut String, scope: &[GraphSample]) {
         // Keep the highest-power sample in each bucket so load spikes survive.
         let s = chunk
             .iter()
-            .max_by_key(|s| (s.volt as i64) * (s.amp as i64))
+            .max_by_key(|s| (s.vbus_mv() as i64) * (s.amp as i64))
             .unwrap();
         let t = (s.time_stamp - t0) as f64 / 1e6;
-        let v = s.volt as f64 / 1000.0;
+        let v = s.vbus_mv() as f64 / 1000.0;
         let i = s.amp as f64 / 1000.0;
         if !first {
             ts.push(',');

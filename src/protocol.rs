@@ -279,6 +279,15 @@ pub struct GraphSample {
     pub time_stamp: i64,
 }
 
+impl GraphSample {
+    /// VBUS in mV. The `.ccgx3` format stores it as a Java `short`, so
+    /// `volt` wraps negative above 32.767 V (e.g. EPR 36 V / 48 V). The ADC
+    /// tops out around 45 V, so reading the 16 bits as unsigned is exact.
+    pub fn vbus_mv(&self) -> i32 {
+        i32::from(self.volt as u16)
+    }
+}
+
 /// One oscilloscope sample as the analyzer sends it, before the reference
 /// tool's conversion. [`GraphSample`] keeps only the magnitude of the current,
 /// truncated to whole mA (one ADC count is about 2.8 mA); a meter averaging
@@ -713,6 +722,23 @@ mod tests {
         dec.feed_scope(&rec);
         let amps: Vec<i16> = dec.scope.iter().map(|g| g.amp).collect();
         assert_eq!(amps, [0, 5, 5, 2]);
+    }
+
+    #[test]
+    fn epr_vbus_above_i16_reads_back_unsigned() {
+        // 36 V EPR: raw 4067 -> 36000 mV, above i16::MAX. The stored Java
+        // short wraps negative; vbus_mv() must still give 36 V.
+        let mut rec = [0u8; RECORD_SIZE];
+        rec[0..4].copy_from_slice(&1000u32.to_le_bytes());
+        rec[4..6].copy_from_slice(&4067u16.to_le_bytes());
+        rec[10..12].copy_from_slice(&2048u16.to_le_bytes());
+        rec[12..16].copy_from_slice(&(SCOPE_TS_SENTINEL as u32).to_le_bytes());
+        let mut dec = Decoder::new();
+        dec.feed_scope(&rec);
+        let s = dec.scope.last().unwrap();
+        assert!(s.volt < 0, "stored short wraps like the Java tool");
+        assert_eq!(s.vbus_mv(), 4067 * 3296 * 11 / 4096);
+        assert!(s.vbus_mv() > 35_000);
     }
 
     #[test]

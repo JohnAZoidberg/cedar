@@ -109,7 +109,7 @@ fn fmt_time(us: i64) -> String {
 }
 
 /// Coarse VBUS level, in the vSafe0V / vSafe5V terms of the Type-C spec.
-fn vbus_level(mv: i16) -> &'static str {
+fn vbus_level(mv: i32) -> &'static str {
     match mv {
         ..=800 => "vSafe0V",
         801..=3999 => "between",
@@ -118,7 +118,7 @@ fn vbus_level(mv: i16) -> &'static str {
 }
 
 /// Coarse CC level as seen with Rp on the source and Rd on the sink.
-fn cc_level(mv: i16) -> &'static str {
+fn cc_level(mv: i32) -> &'static str {
     match mv {
         ..=199 => "open/Ra",
         200..=659 => "Rd·Default",
@@ -132,13 +132,13 @@ fn cc_level(mv: i16) -> &'static str {
 fn scope_transitions(scope: &[GraphSample]) -> Vec<(i64, String)> {
     type Probe = (
         &'static str,
-        fn(&GraphSample) -> i16,
-        fn(i16) -> &'static str,
+        fn(&GraphSample) -> i32,
+        fn(i32) -> &'static str,
     );
     let probes: [Probe; 3] = [
-        ("VBUS", |s| s.volt, vbus_level),
-        ("CC1", |s| s.cc1, cc_level),
-        ("CC2", |s| s.cc2, cc_level),
+        ("VBUS", |s| s.vbus_mv(), vbus_level),
+        ("CC1", |s| i32::from(s.cc1), cc_level),
+        ("CC2", |s| i32::from(s.cc2), cc_level),
     ];
     let mut out = Vec::new();
     for (name, get, level) in probes {
@@ -172,9 +172,10 @@ fn scope_transitions(scope: &[GraphSample]) -> Vec<(i64, String)> {
     out
 }
 
-fn scope_line(t: i64, name: &str, from: Option<&str>, to: &str, mv: i16) -> String {
+fn scope_line(t: i64, name: &str, from: Option<&str>, to: &str, mv: i32) -> String {
     match from {
         Some(f) => format!("{}  ~ {name:<4} {f} -> {to} ({mv} mV)", fmt_time(t)),
         None => format!("{}  ~ {name:<4} {to} ({mv} mV) at start", fmt_time(t)),
     }
 }
+
