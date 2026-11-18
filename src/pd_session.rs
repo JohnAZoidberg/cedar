@@ -175,6 +175,7 @@ fn step(st: &mut State, p: &Packet, idx: usize, words: Option<&[u32]>) -> Option
     match p.ok.as_str() {
         "VBUS_UP" => return Some(ev("🟢", "Attach (VBUS up)")),
         "VBUS_DN" => {
+            st.epr_active = false;
             let dropped = st.active.take().is_some();
             return Some(ev(
                 "🔴",
@@ -189,7 +190,9 @@ fn step(st: &mut State, p: &Packet, idx: usize, words: Option<&[u32]>) -> Option
     }
 
     if p.sop == "HARD_RESET" {
+        // A Hard Reset always returns to SPR (USB PD 3.1, 6.8.3).
         st.active = None;
+        st.epr_active = false;
         return Some(ev("💥", "Hard Reset"));
     }
 
@@ -203,6 +206,10 @@ fn step(st: &mut State, p: &Packet, idx: usize, words: Option<&[u32]>) -> Option
         }
         "REQUEST" if is_sop => {
             st.pending = Some(describe_request(st, words));
+            None
+        }
+        "EPR_REQUEST" if is_sop => {
+            st.pending = Some(describe_epr_request(words));
             None
         }
         "PS_RDY" if is_sop => {
@@ -300,6 +307,29 @@ fn parse_source_caps(words: &[u32]) -> Vec<Pdo> {
             Pdo { supply, volt_mv }
         })
         .collect()
+}
+
+/// An EPR_Request carries the RDO and a copy of the requested PDO, so it can
+/// be described without the (chunked) EPR_Source_Capabilities.
+fn describe_epr_request(words: &[u32]) -> String {
+    if words.len() < 3 {
+        return "EPR request".to_string();
+    }
+    let (rdo, pdo) = (words[1], words[2]);
+    let pos = bits(rdo, 31, 28);
+    match bits(pdo, 31, 30) {
+        0 => format!(
+            "{} @ {} (EPR Fixed PDO {pos})",
+            volts(bits(pdo, 19, 10) * 50, false),
+            amps(bits(rdo, 19, 10) * 10, false)
+        ),
+        3 => format!(
+            "{} @ {} (EPR AVS PDO {pos})",
+            volts(bits(rdo, 20, 9) * 25, true),
+            amps(bits(rdo, 6, 0) * 50, true)
+        ),
+        _ => format!("EPR PDO {pos}"),
+    }
 }
 
 fn describe_request(st: &State, words: &[u32]) -> String {
@@ -464,6 +494,14 @@ fn ev(emoji: &'static str, text: impl Into<String>) -> Event {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn epr_request_describes_requested_pdo() {
+        // Real EPR_Request from a lotus capture: RDO 0x92C4B12C (EPR PDO 9,
+        // 3 A operating), PDO copy 0x001B41F4 (fixed 36 V / 5 A).
+        let words = [0x2EA9, 0x92C4_B12C, 0x001B_41F4];
+        assert_eq!(describe_epr_request(&words), "36 V @ 3 A (EPR Fixed PDO 9)");
+    }
     use super::*;
 
     fn pkt(sop: &str, msg: &str, ok: &str, data: &str) -> Packet {
