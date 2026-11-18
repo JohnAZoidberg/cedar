@@ -51,6 +51,12 @@ enum Command {
         /// (the CY4500 if both are).
         #[arg(long, value_enum)]
         analyzer: Option<AnalyzerKind>,
+
+        /// CY4500 only: poll this file while recording and, whenever its
+        /// contents change to a termination mode (none, rp, ra, rd), set it.
+        /// Lets a script detach and re-attach the sink inside one capture.
+        #[arg(long, value_name = "FILE")]
+        termination_file: Option<PathBuf>,
     },
 
     /// Re-decode existing .ccgx3 capture(s) into an HTML report.
@@ -239,7 +245,15 @@ fn run() -> Result<()> {
             no_scope,
             analyzer,
             raw,
-        } => record(&output, format, !no_scope, analyzer, raw.as_deref()),
+            termination_file,
+        } => record(
+            &output,
+            format,
+            !no_scope,
+            analyzer,
+            raw.as_deref(),
+            termination_file.as_deref(),
+        ),
     }
 }
 
@@ -386,6 +400,7 @@ fn record(
     capture_scope: bool,
     analyzer: Option<AnalyzerKind>,
     raw: Option<&Path>,
+    termination_file: Option<&Path>,
 ) -> Result<()> {
     let format = match format {
         Some(f) => f,
@@ -404,6 +419,9 @@ fn record(
     if raw.is_some() && matches!(picked, Picked::Cy4500(_)) {
         bail!("--raw is only supported for the POWER-Z KM003C");
     }
+    if termination_file.is_some() && !matches!(picked, Picked::Cy4500(_)) {
+        bail!("--termination-file is only supported for the CY4500");
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_handler = Arc::clone(&stop);
@@ -417,7 +435,29 @@ fn record(
         Picked::Cy4500(dev) => {
             let analyzer = capture::Analyzer::open(&dev)?;
             println!("Recording from CY4500. Press Ctrl+C to stop and save.");
-            analyzer.capture(&mut decoder, capture_scope, &stop)?;
+            let mut last = String::new();
+            let mut next_poll = std::time::Instant::now();
+            analyzer.capture_with(&mut decoder, capture_scope, &stop, |a| {
+                let Some(path) = termination_file else { return };
+                let now = std::time::Instant::now();
+                if now < next_poll {
+                    return;
+                }
+                next_poll = now + std::time::Duration::from_millis(50);
+                let Ok(text) = std::fs::read_to_string(path) else { return };
+                let text = text.trim().to_ascii_lowercase();
+                if text == last {
+                    return;
+                }
+                last = text.clone();
+                match TerminationMode::from_str(&text, true) {
+                    Ok(mode) => match a.set_termination(mode.into()) {
+                        Ok(()) => eprintln!("CC termination set to {text}."),
+                        Err(e) => eprintln!("setting termination {text}: {e}"),
+                    },
+                    Err(_) => eprintln!("ignoring unknown termination '{text}'"),
+                }
+            })?;
         }
         Picked::Km003c(dev) => {
             let meter = km003c::Km003c::open(&dev)?;

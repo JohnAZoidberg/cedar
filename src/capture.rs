@@ -212,6 +212,18 @@ impl Analyzer {
         capture_scope: bool,
         stop: &Arc<AtomicBool>,
     ) -> Result<()> {
+        self.capture_with(decoder, capture_scope, stop, |_| {})
+    }
+
+    /// Like [`Self::capture`], calling `tick` with the analyzer once per
+    /// loop pass, e.g. to change the termination mid-capture.
+    pub fn capture_with(
+        &self,
+        decoder: &mut Decoder,
+        capture_scope: bool,
+        stop: &Arc<AtomicBool>,
+        mut tick: impl FnMut(&Self),
+    ) -> Result<()> {
         self.start()?;
 
         let mut data_buf = vec![0u8; MAX_READ_SIZE];
@@ -219,6 +231,7 @@ impl Analyzer {
         let mut status = Status::new(capture_scope);
 
         while !stop.load(Ordering::Relaxed) {
+            tick(self);
             match self
                 .handle
                 .read_bulk(EP_IN_CC_DATA, &mut data_buf, READ_TIMEOUT)
