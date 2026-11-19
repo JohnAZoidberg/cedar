@@ -2129,16 +2129,63 @@ fn decode_extended(msg: usize, words: &[u32], pkt: &[u8], rev: u32) -> Vec<Detai
 /// where the payload actually lives — the `data`-word form only carries the
 /// header and extended header. The object count comes from the extended
 /// header's data-size field rather than the (truncated) word list.
-fn decode_extended_bytes(msg: usize, pkt_raw: &[u8], rev: u32) -> Vec<Detail> {
-    // Pad so the fixed-offset decoders never run off the end.
-    let mut pkt = pkt_raw.to_vec();
-    if pkt.len() < 64 {
-        pkt.resize(64, 0);
-    }
-    let ext_hdr = u16_at(&pkt, 20);
+///
+/// The data-size field is the size of the whole message, but a chunked message
+/// (e.g. EPR_Source_Capabilities, 44 bytes) only carries up to
+/// [`MAX_EXT_CHUNK_LEN`] bytes per record. `assembled` is the complete payload
+/// once [`decode_capture`] has collected every chunk; without it, a message
+/// that spans several chunks only shows this chunk's raw bytes.
+fn decode_extended_bytes(
+    msg: usize,
+    pkt_raw: &[u8],
+    rev: u32,
+    assembled: Option<&[u8]>,
+) -> Vec<Detail> {
+    let ext_hdr = u16_at(pkt_raw, 20);
     let data_bytes = (ext_hdr & 0x1ff) as usize;
-    let nwords = data_bytes.div_ceil(4);
     let mut out = vec![decode_ext_header(ext_hdr)];
+
+    let payload: &[u8] = match assembled {
+        Some(full) => full,
+        None => {
+            let chunk = ext_chunk_len(ext_hdr);
+            let have = &pkt_raw[22.min(pkt_raw.len())..(22 + chunk).min(pkt_raw.len())];
+            if bit(ext_hdr, 15) != 0 && data_bytes > MAX_EXT_CHUNK_LEN {
+                // One chunk of a longer message: the payload can't be decoded
+                // on its own (chunk 1 of EPR_Source_Capabilities starts in the
+                // middle of a PDO). Show what this record carries.
+                out.push(d(
+                    "Chunk payload",
+                    format!(
+                        "{} of {} bytes; the message is decoded at its last chunk",
+                        have.len(),
+                        data_bytes
+                    ),
+                ));
+                if !have.is_empty() {
+                    out.push(d(
+                        "Chunk bytes",
+                        have.iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ));
+                }
+                return out;
+            }
+            have
+        }
+    };
+
+    // Rebuild the record as header + payload and pad it, so the fixed-offset
+    // decoders below never read past the end and never pick up bytes that
+    // aren't payload.
+    let nwords = payload.len().div_ceil(4);
+    let mut pkt = pkt_raw[..22.min(pkt_raw.len())].to_vec();
+    pkt.resize(22, 0);
+    pkt.extend_from_slice(payload);
+    let padded = pkt.len().max(64) + 4;
+    pkt.resize(padded, 0);
     match msg {
         1 => out.extend(source_cap_extended(&pkt)),
         2 => out.extend(status(&pkt)),
@@ -2192,6 +2239,24 @@ fn decode_extended_bytes(msg: usize, pkt_raw: &[u8], rev: u32) -> Vec<Detail> {
     out
 }
 
+/// Largest payload one extended-message chunk carries (MaxExtendedMsgChunkLen).
+const MAX_EXT_CHUNK_LEN: usize = 26;
+
+/// Payload bytes the record with extended header `ext` carries: the whole
+/// message when unchunked, else this chunk's share of it.
+fn ext_chunk_len(ext: u32) -> usize {
+    let size = (ext & 0x1ff) as usize;
+    if bit(ext, 15) == 0 {
+        return size;
+    }
+    if bit(ext, 10) != 0 {
+        return 0; // chunk request
+    }
+    let num = bits(ext, 14, 11) as usize;
+    size.saturating_sub(num * MAX_EXT_CHUNK_LEN)
+        .min(MAX_EXT_CHUNK_LEN)
+}
+
 /// Build `label N` details from `nwords` 32-bit objects starting at payload
 /// offset 22 in an assembled extended-message record.
 fn payload_objects(pkt: &[u8], nwords: usize, label: &str) -> Vec<Detail> {
@@ -2219,6 +2284,21 @@ pub fn decode_words<F>(
 where
     F: Fn(usize) -> u32,
 {
+    decode_words_assembled(words, sop, pkt, None, supply_lookup)
+}
+
+/// [`decode_words`] with the reassembled payload of a chunked extended message
+/// (`assembled`, passed on its last chunk).
+fn decode_words_assembled<F>(
+    words: &[u32],
+    sop: &str,
+    pkt: Option<&[u8]>,
+    assembled: Option<&[u8]>,
+    supply_lookup: F,
+) -> Option<Vec<Detail>>
+where
+    F: Fn(usize) -> u32,
+{
     if sop == "HARD_RESET" || sop == "CABLE_RESET" || sop == "INVALID" || words.is_empty() {
         return None;
     }
@@ -2235,7 +2315,7 @@ where
     let mut out = vec![decode_msg_header(hdr, is_sop, rev, is_ext)];
     if is_ext {
         match pkt {
-            Some(b) if b.len() >= 22 => out.extend(decode_extended_bytes(msg, b, rev)),
+            Some(b) if b.len() >= 22 => out.extend(decode_extended_bytes(msg, b, rev, assembled)),
             _ => out.extend(decode_extended(msg, words, &pkt_bytes(words), rev)),
         }
         return Some(out);
@@ -2285,12 +2365,70 @@ where
     Some(out)
 }
 
+/// A chunked extended message being reassembled.
+struct ChunkBuf {
+    sop: String,
+    msg: u32,
+    size: usize,
+    data: Vec<u8>,
+}
+
+/// Feed one record into the chunk reassembly. Returns the whole payload when
+/// `pkt` is the last chunk of a message that spans several chunks. Chunks are
+/// taken in order only; a missing chunk drops the message.
+fn collect_chunk(bufs: &mut Vec<ChunkBuf>, sop: &str, pkt: &[u8]) -> Option<Vec<u8>> {
+    if pkt.len() < 22 {
+        return None;
+    }
+    let hdr = u16_at(pkt, 16);
+    if bit(hdr, 15) == 0 || bits(hdr, 7, 6) < 2 {
+        return None; // not an extended message
+    }
+    let ext = u16_at(pkt, 20);
+    let size = (ext & 0x1ff) as usize;
+    if bit(ext, 15) == 0 || bit(ext, 10) != 0 || size <= MAX_EXT_CHUNK_LEN {
+        return None; // unchunked, a chunk request, or fits in one chunk
+    }
+    let msg = bits(hdr, 4, 0);
+    let num = bits(ext, 14, 11) as usize;
+    let take = ext_chunk_len(ext);
+    let payload = &pkt[22..(22 + take).min(pkt.len())];
+
+    let pos = bufs.iter().position(|b| b.sop == sop && b.msg == msg);
+    if num == 0 {
+        if let Some(i) = pos {
+            bufs.remove(i);
+        }
+        bufs.push(ChunkBuf {
+            sop: sop.to_string(),
+            msg,
+            size,
+            data: payload.to_vec(),
+        });
+        return None;
+    }
+    let i = pos?;
+    if bufs[i].size != size || bufs[i].data.len() != num * MAX_EXT_CHUNK_LEN {
+        bufs.remove(i);
+        return None;
+    }
+    bufs[i].data.extend_from_slice(payload);
+    if bufs[i].data.len() < size {
+        return None;
+    }
+    let mut done = bufs.remove(i).data;
+    done.truncate(size);
+    Some(done)
+}
+
 /// Decode a whole capture, tracking `SOURCE_CAPABILITIES` so RDOs decode
 /// against the offered PDO supply type. Returns one entry per packet, `None`
 /// where there is nothing to decode (VBUS events, resets).
 pub fn decode_capture(packets: &[Packet]) -> Vec<Option<Vec<Detail>>> {
     // (sTime, supply types indexed by 1-based object position).
     let mut src_caps: Vec<(i64, [u32; 8])> = Vec::new();
+    // Chunked extended messages being reassembled, keyed by SOP and type.
+    let mut chunks: Vec<ChunkBuf> = Vec::new();
 
     let num = |s: &str| -> i64 { s.replace(',', "").parse().unwrap_or(0) };
 
@@ -2329,7 +2467,14 @@ pub fn decode_capture(packets: &[Packet]) -> Vec<Option<Vec<Detail>>> {
         };
 
         let pkt = (!p.pkt_data.is_empty()).then_some(p.pkt_data.as_slice());
-        results.push(decode_words(&words, &p.sop, pkt, lookup));
+        let assembled = pkt.and_then(|b| collect_chunk(&mut chunks, &p.sop, b));
+        results.push(decode_words_assembled(
+            &words,
+            &p.sop,
+            pkt,
+            assembled.as_deref(),
+            lookup,
+        ));
 
         let hdr = words[0];
         let rev = bits(hdr, 7, 6);
@@ -2435,5 +2580,63 @@ mod tests {
         p.pkt_data.clear();
         let dec = decode_capture(std::slice::from_ref(&p))[0].clone().unwrap();
         assert!(find(&dec, "EXTENDED MESSAGE HEADER").is_some());
+    }
+
+    #[test]
+    fn epr_source_caps_reassembled_from_chunks() {
+        // Real chunked EPR_Source_Capabilities (44 bytes, 11 PDOs) from a
+        // Framework 240 W charger: chunk 0 (26 bytes), the sink's chunk 1
+        // request, chunk 1 (18 bytes, starting in the middle of PDO 7).
+        // Decoding chunk 0 used to read past the 64-byte padded record.
+        let packets = [
+            ext_packet(
+                "EPR_SOURCE_CAPABILITIES",
+                "0xFD91 0x802C 44 bytes Chunk 0 resp",
+                "12000000ac08000023594e00b65e4e0091fd00802c802c91910a2cd112002cb11400f4411600f4b104e4000000000000",
+            ),
+            ext_packet(
+                "EPR_SOURCE_CAPABILITIES",
+                "0x96B1 0x8C00 0 bytes Chunk 1 req",
+                "14000000ab08000040634e00bf654e00b1960080008c0000",
+            ),
+            ext_packet(
+                "EPR_SOURCE_CAPABILITIES",
+                "0xDF91 0x882C 44 bytes Chunk 1 resp",
+                "16000000ab08000094694e001e6e4e0091df00802c880000f4c11800f4411b00f4011f00f096c0d7",
+            ),
+        ];
+        let dec = decode_capture(&packets);
+        let titles = |i: usize| -> Vec<String> {
+            dec[i]
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|d| d.n.clone())
+                .collect()
+        };
+
+        // Chunk 0 alone can't be decoded: header plus its raw bytes.
+        assert!(find(dec[0].as_ref().unwrap(), "Chunk payload").is_some());
+        assert!(!titles(0).iter().any(|t| t.contains("PDO")));
+
+        // The last chunk carries the whole message: 7 SPR slots (5 used),
+        // then 28, 36 and 48 V fixed and an EPR AVS PDO.
+        let t = titles(2);
+        assert_eq!(t.iter().filter(|t| t.contains("PDO")).count(), 11);
+        assert!(t.iter().any(|t| t.contains("->28000 mV, 5000 mA")));
+        assert!(t.iter().any(|t| t.contains("->36000 mV, 5000 mA")));
+        assert!(t.iter().any(|t| t.contains("->48000 mV, 5000 mA")));
+    }
+
+    #[test]
+    fn extended_payload_bounded_by_record() {
+        // Unchunked header claiming more data than the record holds must not
+        // read past the end.
+        let p = ext_packet(
+            "EXTENDED_RSVD",
+            "0x8091 0x1FF",
+            "0000000000000000000000000000000091800080ff01",
+        );
+        assert!(decode_capture(std::slice::from_ref(&p))[0].is_some());
     }
 }
