@@ -117,14 +117,40 @@ fn vbus_level(mv: i32) -> &'static str {
     }
 }
 
-/// Coarse CC level as seen with Rp on the source and Rd on the sink.
+/// Coarse CC level as seen with Rp on the source and Rd (or Ra) on the
+/// other end.
+///
+/// The voltage alone does not say which pull-down is attached: Ra (about
+/// 1 kΩ) on a 1.5 A or 3 A Rp lands in the same range as Rd (5.1 kΩ) on a
+/// Default Rp. The source's vRa thresholds (0.2 V for Default, 0.4 V for
+/// 1.5 A, 0.8 V for 3 A) put Ra anywhere below 0.8 V, so the bands up to
+/// 0.8 V name both readings.
 fn cc_level(mv: i32) -> &'static str {
     match mv {
         ..=199 => "open/Ra",
-        200..=659 => "Rd·Default",
-        660..=1229 => "Rd·1.5A",
+        200..=659 => "Rd·Default/Ra",
+        660..=799 => "Rd·1.5A/Ra",
+        800..=1229 => "Rd·1.5A",
         1230..=2179 => "Rd·3A",
         _ => "Rp-open",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cc_level;
+
+    #[test]
+    fn cc_level_names_ra_where_it_overlaps_rd() {
+        // Ra on both CC lines behind a 3 A Rp (a KM003C capture of a
+        // USB-C-to-micro-USB adapter wired as an audio accessory).
+        assert_eq!(cc_level(331), "Rd·Default/Ra");
+        assert_eq!(cc_level(700), "Rd·1.5A/Ra");
+        // Rd behind a 1.5 A or 3 A Rp is unambiguous.
+        assert_eq!(cc_level(876), "Rd·1.5A");
+        assert_eq!(cc_level(1640), "Rd·3A");
+        assert_eq!(cc_level(0), "open/Ra");
+        assert_eq!(cc_level(3156), "Rp-open");
     }
 }
 
