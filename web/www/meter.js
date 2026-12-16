@@ -255,7 +255,7 @@ export function setupMeter(host) {
 
     if (!r) {
       for (const id of ["m-window", "m-now", "m-meteravg"]) setFigure(id, "0.000");
-      for (const id of ["m-vbus", "m-readings", "m-elapsed", "m-mean", "m-std", "m-min", "m-max", "m-worst", "m-worst-meter"]) {
+      for (const id of ["m-vbus", "m-power", "m-readings", "m-elapsed", "m-mean", "m-std", "m-min", "m-max", "m-worst", "m-worst-meter"]) {
         $(id).textContent = "–";
       }
     } else {
@@ -263,6 +263,7 @@ export function setupMeter(host) {
       setFigure("m-now", mA(r.ibus));
       setFigure("m-meteravg", r.meterAvg === null ? "–" : mA(r.meterAvg));
       $("m-vbus").textContent = `${r.vbus.toFixed(3)} V`;
+      $("m-power").textContent = `${((r.vbus * r.ibus) / 1e6).toFixed(3)} W`;
       $("m-readings").textContent = `${r.samples.toLocaleString()} (${Math.round(r.rate)}/s)`;
       $("m-elapsed").textContent = fmtElapsed(r.elapsed);
       $("m-mean").textContent = mAUnit(r.mean);
