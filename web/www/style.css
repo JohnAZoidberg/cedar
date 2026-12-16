@@ -239,6 +239,15 @@ code { font-size: .95em; }
   }
 }
 .meter-readout .value > span:first-child { min-width: 0; }
+/* A phone charging through the meter reads like -1234.545 mA, nearly twice the
+   width of 0.000 mA. Each figure sizes its digits to its own column, using the
+   reading's length (--len, set by meter.js; ~.58em a character plus ~.85em for
+   the unit), so a long reading shrinks instead of running into the next one. */
+.meter-readout .figure { min-width: 0; container-type: inline-size; }
+.meter-readout .figure .value {
+  white-space: nowrap;
+  font-size: clamp(20px, calc(100cqi / (var(--len, 5) * .58 + .85)), 72px);
+}
 /* A meter without its own 1 s average (TC66) shows two figures. */
 .meter-readout.no-own-avg { grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(170px, .8fr); }
 .limit-bar {
@@ -308,11 +317,9 @@ code { font-size: .95em; }
   .meter-stats { grid-template-columns: max-content 1fr; }
   /* The window average leads; the other two figures sit smaller below it. */
   .meter-readout .figure:first-child { grid-column: 1 / -1; }
-  .meter-readout .figure:not(:first-child) .value { font-size: 30px; }
-  .meter-readout .figure:nth-child(2) { grid-column: span 1; }
-  .meter-readout .figure:nth-child(3) { grid-column: span 2; }
-  .meter-readout.no-own-avg { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .meter-readout.no-own-avg .figure:nth-child(2) { grid-column: span 3; }
+  .meter-readout .figure:not(:first-child) .value { font-size: clamp(16px, calc(100cqi / (var(--len, 5) * .58 + .85)), 30px); }
+  .meter-readout, .meter-readout.no-own-avg { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .meter-readout.no-own-avg .figure:nth-child(2) { grid-column: 1 / -1; }
   .limit-bar .field { flex: 1; }
   #m-limit, #m-window-s { width: 100%; }
   .tool-buttons .button { flex: 1; }

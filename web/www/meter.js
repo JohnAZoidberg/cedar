@@ -35,6 +35,13 @@ function store(key, value) {
 
 /** µA → "1.234" (mA, µA resolution). */
 const mA = (ua) => (ua / 1000).toFixed(3);
+// Set a readout figure's digits, and their length for the CSS that fits them
+// to their column (a short placeholder sizes like 0.000).
+function setFigure(id, text) {
+  const el = $(id);
+  el.textContent = text;
+  el.parentElement.style.setProperty("--len", Math.max(5, text.length));
+}
 const mAUnit = (ua) => `${mA(ua)} mA`;
 
 function fmtElapsed(s) {
@@ -247,14 +254,14 @@ export function setupMeter(host) {
     $("m-offset").textContent = offsetUa ? mAUnit(offsetUa) : "none";
 
     if (!r) {
-      for (const id of ["m-window", "m-now", "m-meteravg"]) $(id).textContent = "0.000";
+      for (const id of ["m-window", "m-now", "m-meteravg"]) setFigure(id, "0.000");
       for (const id of ["m-vbus", "m-readings", "m-elapsed", "m-mean", "m-std", "m-min", "m-max", "m-worst", "m-worst-meter"]) {
         $(id).textContent = "–";
       }
     } else {
-      $("m-window").textContent = r.window === null ? "…" : mA(r.window);
-      $("m-now").textContent = mA(r.ibus);
-      $("m-meteravg").textContent = r.meterAvg === null ? "–" : mA(r.meterAvg);
+      setFigure("m-window", r.window === null ? "…" : mA(r.window));
+      setFigure("m-now", mA(r.ibus));
+      setFigure("m-meteravg", r.meterAvg === null ? "–" : mA(r.meterAvg));
       $("m-vbus").textContent = `${r.vbus.toFixed(3)} V`;
       $("m-readings").textContent = `${r.samples.toLocaleString()} (${Math.round(r.rate)}/s)`;
       $("m-elapsed").textContent = fmtElapsed(r.elapsed);
