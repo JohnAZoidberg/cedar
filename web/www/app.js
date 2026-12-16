@@ -49,8 +49,9 @@ function openError(e, analyzer, rule) {
     return new Error(
       `The browser was refused access to the ${analyzer}.` +
         (isLinux
-          ? `\nInstall cedar's udev rule, then unplug and replug the analyzer:\n` +
-            `  sudo cp contrib/${rule} /etc/udev/rules.d/\n` +
+          ? `\nClone cedar and install its udev rule, then unplug and replug the analyzer:\n` +
+            `  git clone https://github.com/johnazoidberg/cedar\n` +
+            `  sudo cp cedar/contrib/${rule} /etc/udev/rules.d/\n` +
             `  sudo udevadm control --reload-rules`
           : `\nClose any other program using it and try again.`),
     );
